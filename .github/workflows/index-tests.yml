@@ -35,5 +35,8 @@ jobs:
       - name: Test the trusted import automation
         run: node --test .github/scripts/*.test.mjs
 
+      - name: Test isolated MCFPP library approval
+        run: python3 .github/scripts/test-approve-mcfpp-library.py
+
       - name: Build and test the pinned Java 21 Central scanner
         run: docker build --progress=plain -t mcfpm-central-index:test indexer/central-index

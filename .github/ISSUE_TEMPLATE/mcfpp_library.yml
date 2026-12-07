@@ -1,0 +1,11 @@
+name: 提交 MCFPP 库
+description: 提交已构建的非可执行 MCFPP 库，由维护者审核
+title: "[MCFPP library] "
+body:
+  - type: textarea
+    id: submission
+    attributes:
+      label: Submission
+      description: 运行 mcfpp submit 可自动填好。请保留这一行 JSON，不要放入凭据。
+    validations:
+      required: true

@@ -1,0 +1,34 @@
+name: Verify approved MCFPP library
+on:
+  issues:
+    types: [labeled]
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: mcfpp-library-${{ github.event.issue.number }}
+  cancel-in-progress: false
+jobs:
+  freeze:
+    if: github.event.label.name == 'approved-library' && github.event.issue.state == 'open'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Verify administrator approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MCFPM_APPROVAL_LABEL: approved-library
+        run: node .github/scripts/verify-approved-import.mjs
+      - name: Audit and freeze Maven-layout assets (no publication credentials)
+        run: |
+          python3 .github/scripts/approve-mcfpp-library.py \
+            --event "$GITHUB_EVENT_PATH" --admin-verified --repository "$RUNNER_TEMP/mcfpp-library"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mcfpp-library-${{ github.event.issue.number }}
+          path: ${{ runner.temp }}/mcfpp-library
+          if-no-files-found: error
+          retention-days: 14

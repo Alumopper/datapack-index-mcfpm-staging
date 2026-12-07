@@ -41,3 +41,28 @@ Mcfpm publication accepts Minecraft data packs and resource packs only. Mods rem
 The legacy DaBSu migration is the sole `rootPack` exception. Its official archive contains an overlay with another `pack.mcmeta`, so Mcfpm first audits that pinned release asset through the overlay selector. `McfpmRootCandidate.java` then verifies the independently downloaded bytes against both the manifest SHA-256 and Mcfpm's source hash before freezing the root data pack. This helper requires JDK 17, available through `JAVA_HOME_17_X64` on GitHub-hosted runners.
 
 The legacy Simple NPC 1.1.0 release has one upstream syntax error: its two `pack.description` components are missing a separating comma. `McfpmSimpleNpcCandidate.java` accepts only that exact repository, release asset, package identity, size, and SHA-256. It replaces only the reviewed `pack.mcmeta`, then uses Mcfpm's ZIP verifier and candidate codec before the no-secret audit can pass. This narrow migration exception does not apply to Issue submissions or any other package.
+
+### Compiled MCFPP libraries
+
+Submit with `mcfpp submit` and inspect the source commit, license and package
+identity in the dedicated **MCFPP library** issue. The release must be public.
+Create the **approved-library** label once if needed. Add it to an issue as a repository administrator. Do not use
+`approved-import` (the Wheel pipeline). The job verifies the actor, binds the
+tag to the reported commit, verifies the descriptor and payload bytes and the
+library's internal identity, then freezes the Maven-layout artifact. It never
+builds or loads contributor code and does not use Nexus credentials.
+
+Download the artifact from that specific successful run and review it. To
+make it available, deploy the frozen **descriptor and classified ZIP together**
+to the chosen Maven-format repository; use the generated POM, not a POM for a
+Java JAR. For a Maven server, use Maven deploy:deploy-file with the descriptor
+as the main file (`mcfpkg`), the ZIP as the side artifact and its actual
+classifier. Let the server manage Maven metadata rather than replacing its
+existing metadata with the audit's local copy. For a directory-backed test
+registry, the frozen layout can be served directly over HTTP. A fresh project
+then installs the exact coordinate/version with `mcfpp add`.
+
+This queue accepts no executable plugin artifacts. A provider that needs to
+run in the compiler must use an explicitly signed/trusted JVM plugin channel.
+An approved issue authorizes review/staging, not replacing an existing
+published version or silently granting execution trust.

@@ -12,8 +12,10 @@ const repository = process.env.GITHUB_REPOSITORY;
 if (!eventPath || !token || !repository) fail("GitHub event, token, and repository context are required");
 
 const event = JSON.parse(fs.readFileSync(eventPath, "utf8"));
-if (event.action !== "labeled" || event.label?.name !== "approved-import" || event.issue?.state !== "open") {
-  fail("The issue event is not an open approved-import transition");
+const label = process.env.MCFPM_APPROVAL_LABEL ?? "approved-import";
+if (!["approved-import", "approved-library"].includes(label) ||
+    event.action !== "labeled" || event.label?.name !== label || event.issue?.state !== "open") {
+  fail("The issue event is not the expected open approval transition");
 }
 const actor = event.sender?.login;
 if (!actor || !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(actor)) fail("The labeler is invalid");
@@ -29,4 +31,4 @@ const response = await fetch(endpoint, {
 });
 if (!response.ok) fail(`Unable to verify the labeler's repository permission (HTTP ${response.status})`);
 const permission = await response.json();
-if (permission.permission !== "admin") fail("Only a repository administrator may add approved-import");
+if (permission.permission !== "admin") fail("Only a repository administrator may approve an import");
