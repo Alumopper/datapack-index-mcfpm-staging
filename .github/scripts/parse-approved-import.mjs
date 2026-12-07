@@ -93,7 +93,8 @@ function readHeadings(body) {
 }
 
 function value(fields, label, required = false) {
-  const result = fields.get(label) ?? "";
+  const raw = fields.get(label) ?? "";
+  const result = raw === "_No response_" ? "" : raw;
   if (required && result.length === 0) fail(`Issue field is empty: ${label}`);
   return result;
 }
@@ -159,7 +160,9 @@ function parseIssue(event) {
     fail("This workflow only accepts an open issue when approved-import is added");
   }
   const body = event.issue.body;
-  if (typeof body !== "string" || !body.includes(TEMPLATE_MARKER)) fail("Issue is not the new_wheel-v1 form");
+  const wheelLabel = event.issue.labels?.some((label) => label.name === "wheel");
+  // GitHub Issue Forms exclude static markdown blocks from the submitted issue.
+  if (typeof body !== "string" || (!body.includes(TEMPLATE_MARKER) && !wheelLabel)) fail("Issue is not the new_wheel-v1 form");
   const fields = readHeadings(body);
   const known = new Set(HEADINGS);
   for (const heading of fields.keys()) if (!known.has(heading)) fail(`Unknown issue field heading: ${heading}`);

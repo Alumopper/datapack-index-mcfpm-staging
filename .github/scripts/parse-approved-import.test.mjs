@@ -108,3 +108,72 @@ test("rejects missing form fields and shell-like dependency data", () => {
   const result = spawnSync(process.execPath, [parser, "--event", event, "--output", missingMarker.output], { encoding: "utf8" });
   assert.notEqual(result.status, 0);
 });
+
+function runRendered(overrides = {}, options = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mcfpm-rendered-"));
+  try {
+    const event = path.join(directory, "event.json");
+    const output = path.join(directory, "params.json");
+    const rendered = body(Object.fromEntries(
+      [...new Map([...labels, ...Object.entries(overrides)])]
+        .map(([label, value]) => [label, value === "" ? "_No response_" : value]),
+    )).split("\n").slice(1).join("\n").replaceAll("\n", "\r\n");
+    fs.writeFileSync(event, JSON.stringify({
+      action: "labeled",
+      issue: {
+        state: options.state ?? "open",
+        labels: options.labels ?? [{ name: "wheel" }, { name: "approved-import" }],
+        body: options.withoutHeading ? rendered.replace("### 作者\r\n", "") : rendered,
+      },
+      label: { name: options.trigger ?? "approved-import" },
+    }));
+    const result = spawnSync(process.execPath, [parser, "--event", event, "--output", output], { encoding: "utf8" });
+    return { result, parsed: result.status === 0 ? JSON.parse(fs.readFileSync(output, "utf8")) : null };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const renderedRelease = {
+  "来源类型": "GitHub Release asset",
+  "普通 HTTPS ZIP 下载 URL": "",
+  "GitHub 仓库": "Example/Pack",
+  "GitHub tag/commit": "v1.2.3",
+  "GitHub Release asset": "pack.zip",
+  "Mcfpm 依赖（每行一个，可选）": "",
+};
+
+test("parses rendered form without its static marker, ignores exact blank sentinels", () => {
+  for (const [mode, overrides] of [
+    ["github-release-asset", renderedRelease],
+    ["github-archive", { ...renderedRelease, "来源类型": "GitHub tag/commit archive", "GitHub Release asset": "" }],
+    ["url", { "Mcfpm 依赖（每行一个，可选）": "" }],
+  ]) {
+    const { result, parsed } = runRendered(overrides);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(parsed.sourceType, mode);
+    assert.deepEqual(parsed.dependencies, []);
+    assert.equal(parsed.expectedSha256, null);
+    assert.equal(parsed.site.cover, null);
+  }
+  const { result, parsed } = runRendered({ "简介": "The phrase _No response_ is quoted here." });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(parsed.site.description, "The phrase _No response_ is quoted here.");
+});
+
+test("rendered form still requires wheel, open approval event, required metadata and redistribution", () => {
+  for (const [overrides, options, error] of [
+    [{}, { labels: [{ name: "approved-import" }] }, /not the new_wheel-v1 form/],
+    [{}, { trigger: "wheel" }, /only accepts an open issue/],
+    [{}, { state: "closed" }, /only accepts an open issue/],
+    [{}, { withoutHeading: true }, /missing field heading: 作者/],
+    [{ "作者": "" }, {}, /field is empty: 作者/],
+    [{ "再分发确认": "- [ ] I confirm" }, {}, /必须勾选/],
+    [{ ...renderedRelease, "GitHub Release asset": "" }, {}, /精确的 ZIP/],
+  ]) {
+    const { result, parsed } = runRendered(overrides, options);
+    assert.notEqual(result.status, 0);
+    assert.equal(parsed, null);
+    assert.match(result.stderr, error);
+  }
+});
