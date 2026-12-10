@@ -52,15 +52,16 @@ tag to the reported commit, verifies the descriptor and payload bytes and the
 library's internal identity, then freezes the Maven-layout artifact. It never
 builds or loads contributor code and does not use Nexus credentials.
 
-Download the artifact from that specific successful run and review it. To
-make it available, deploy the frozen **descriptor and classified ZIP together**
-to the chosen Maven-format repository; use the generated POM, not a POM for a
-Java JAR. For a Maven server, use Maven deploy:deploy-file with the descriptor
-as the main file (`mcfpkg`), the ZIP as the side artifact and its actual
-classifier. Let the server manage Maven metadata rather than replacing its
-existing metadata with the audit's local copy. For a directory-backed test
-registry, the frozen layout can be served directly over HTTP. A fresh project
-then installs the exact coordinate/version with `mcfpp add`.
+Review the artifact from the audit run. On that run, choose **Review deployments**
+and approve `nexus-production`. The publish job uses the same Nexus repository
+variables and secrets as the Mcfpm import workflow. It uses that run's frozen
+descriptor, classified ZIP and generated POM, and reads them back to verify
+publication. Nexus manages Maven metadata. If the version exists with identical
+files, publication succeeds without another upload. A fresh project can install
+the published version with `mcfpp add`.
+
+Set `MCFPM_AUDIT_ONLY=true` to keep the audit artifact without starting the publish
+job. For a directory-backed test registry, the frozen layout can be served over HTTP.
 
 This queue accepts no executable plugin artifacts. A provider that needs to
 run in the compiler must use an explicitly signed/trusted JVM plugin channel.

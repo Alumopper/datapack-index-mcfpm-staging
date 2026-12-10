@@ -1,4 +1,4 @@
-name: Verify approved MCFPP library
+name: Audit and publish MCFPP library
 on:
   issues:
     types: [labeled]
@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: master
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify administrator approval
         env:
@@ -32,3 +32,30 @@ jobs:
           path: ${{ runner.temp }}/mcfpp-library
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    needs: freeze
+    if: needs.freeze.result == 'success' && vars.MCFPM_AUDIT_ONLY != 'true'
+    runs-on: ubuntu-latest
+    environment: nexus-production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the audited files from this run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mcfpp-library-${{ github.event.issue.number }}
+          path: ${{ runner.temp }}/mcfpp-library
+      - name: Publish the audited library to Nexus
+        env:
+          NEXUS_REPOSITORY_URL: ${{ vars.NEXUS_REPOSITORY_URL }}
+          NEXUS_REPOSITORY_NAME: ${{ vars.NEXUS_REPOSITORY_NAME }}
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        shell: bash
+        run: |
+          python3 .github/scripts/approve-mcfpp-library.py \
+            --event "$GITHUB_EVENT_PATH" --admin-verified --publish \
+            --repository "$RUNNER_TEMP/mcfpp-library" | tee -a "$GITHUB_STEP_SUMMARY"

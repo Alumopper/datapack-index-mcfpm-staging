@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Freeze an admin-approved, non-executable MCFPP submission in Maven layout."""
+"""Audit a compiled MCFPP library and publish the frozen artifacts to Nexus."""
 import argparse
+from base64 import b64encode
 import hashlib
+from http.client import HTTPSConnection, HTTPException
 import io
 import json
 import os
@@ -12,6 +14,7 @@ import struct
 import tempfile
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -168,19 +171,27 @@ def write_new(path, data):
         finally:
             os.unlink(tmp)
 
+def maven_directory(data):
+    group, name = data["coordinate"].split(":")
+    return PurePosixPath(*group.split("."), name, data["version"])
+
+def pom_bytes(data):
+    group, name = data["coordinate"].split(":")
+    pom = ET.Element("project", xmlns="http://maven.apache.org/POM/4.0.0")
+    for key, value in dict(modelVersion="4.0.0", groupId=group, artifactId=name, version=data["version"],
+                           packaging="mcfpkg", url=f'https://github.com/{data["repository"]}').items():
+        ET.SubElement(pom, key).text = value
+    return ET.tostring(pom)
+
 def stage(data, descriptor, payload, repository):
     """Writes Maven-layout files. Caller grants the selected local destination."""
     verify(data, descriptor, payload)
     group, name = data["coordinate"].split(":")
-    version = data["version"]
-    base = repository.joinpath(*group.split("."), name)
-    dir_ = base / version
+    dir_ = repository.joinpath(*maven_directory(data).parts)
+    base = dir_.parent
     dir_.mkdir(parents=True, exist_ok=True)
-    pom = ET.Element("project", xmlns="http://maven.apache.org/POM/4.0.0")
-    for key, value in dict(modelVersion="4.0.0", groupId=group, artifactId=name, version=version,
-                           packaging="mcfpkg", url=f'https://github.com/{data["repository"]}').items():
-        ET.SubElement(pom, key).text = value
-    filenames = {data["descriptor"]: descriptor, data["payload"]: payload, f"{name}-{version}.pom": ET.tostring(pom)}
+    filenames = {data["descriptor"]: descriptor, data["payload"]: payload,
+                 f"{name}-{data['version']}.pom": pom_bytes(data)}
     for filename, content in filenames.items():
         if (dir_ / filename).exists():
             require((dir_ / filename).read_bytes() == content, f"Existing immutable artifact differs: {filename}")
@@ -203,13 +214,103 @@ def stage(data, descriptor, payload, repository):
     finally:
         Path(tmp).unlink(missing_ok=True)
 
+def multipart(fields, assets):
+    boundary = uuid4().hex
+    parts = []
+    for name, value in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    for field, filename, content in assets:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                     'Content-Type: application/octet-stream\r\n\r\n'.encode())
+        parts.extend((content, b"\r\n"))
+    return f"multipart/form-data; boundary={boundary}", b"".join([*parts, f"--{boundary}--\r\n".encode()])
+
+def publish(data, repository, repository_url, repository_name, username, password):
+    require(not data["version"].upper().endswith("-SNAPSHOT"), "Nexus uploads require an immutable release version")
+    require(re.fullmatch(r"[A-Za-z0-9_.-]+", repository_name or ""), "Invalid Nexus repository name")
+    target = urlparse(repository_url or "")
+    suffix = f"/repository/{repository_name}"
+    root = target.path.rstrip("/")
+    require(target.scheme == "https" and target.hostname and target.username is None and target.password is None and
+            not (target.params or target.query or target.fragment) and root.endswith(suffix),
+            "Nexus repository must use an HTTPS URL matching the configured repository name")
+    require(username and ":" not in username and password, "Missing or invalid Nexus credentials")
+
+    group, name = data["coordinate"].split(":")
+    version = data["version"]
+    relative = maven_directory(data)
+    directory = repository.joinpath(*relative.parts)
+    descriptor = (directory / data["descriptor"]).read_bytes()
+    payload = (directory / data["payload"]).read_bytes()
+    verify(data, descriptor, payload)
+    pom_name = f"{name}-{version}.pom"
+    pom = (directory / pom_name).read_bytes()
+    require(pom == pom_bytes(data), "The frozen POM differs from the audited package identity")
+    files = [(data["descriptor"], "mcfpkg", None, descriptor),
+             (data["payload"], "zip", data["classifier"], payload),
+             (pom_name, "pom", None, pom)]
+
+    auth = "Basic " + b64encode(f"{username}:{password}".encode()).decode()
+    headers = {"Authorization": auth, "User-Agent": "Mcfpm-library-publish"}
+    connection = HTTPSConnection(target.hostname, target.port, timeout=90)
+
+    def missing_assets():
+        missing = []
+        for file in files:
+            filename, _, _, expected = file
+            path = "/".join(quote(part, safe="") for part in (*relative.parts, filename))
+            connection.request("GET", f"{root}/{path}", headers=headers)
+            response = connection.getresponse()
+            if response.status == 404:
+                response.read()
+                missing.append(file)
+            else:
+                require(response.status == 200, f"Nexus read of {filename} returned HTTP {response.status}")
+                require(response.read(len(expected) + 1) == expected, f"Existing immutable Nexus artifact differs: {filename}")
+        return missing
+
+    try:
+        missing = missing_assets()
+        if not missing:
+            return "already present with identical bytes"
+        fields = {"maven2.groupId": group, "maven2.artifactId": name, "maven2.version": version,
+                  "maven2.generate-pom": "false"}
+        assets = []
+        for index, (filename, extension, classifier, content) in enumerate(missing, 1):
+            field = f"maven2.asset{index}"
+            fields[f"{field}.extension"] = extension
+            if classifier:
+                fields[f"{field}.classifier"] = classifier
+            assets.append((field, filename, content))
+        mime, body = multipart(fields, assets)
+        endpoint = f"{root.removesuffix(suffix)}/service/rest/v1/components?repository={quote(repository_name, safe='')}"
+        try:
+            connection.request("POST", endpoint, body=body, headers={**headers, "Content-Type": mime})
+            response = connection.getresponse()
+            status = response.status
+            response.read()
+        except (OSError, HTTPException):
+            status = "unknown"
+            connection.close()
+        remaining = missing_assets()
+        require(not remaining, f"Nexus upload status {status}; still missing: {', '.join(file[0] for file in remaining)}")
+        return "published and verified in Nexus"
+    finally:
+        connection.close()
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, type=Path)
     parser.add_argument("--repository", required=True, type=Path)
     parser.add_argument("--admin-verified", required=True, action="store_true", help="Use only after independently verifying the labeler")
+    parser.add_argument("--publish", action="store_true", help="Publish frozen files from a successful audit")
     options = parser.parse_args()
     data = submission(parse_json(options.event.read_bytes()), options.admin_verified)
+    if options.publish:
+        result = publish(data, options.repository, os.getenv("NEXUS_REPOSITORY_URL"), os.getenv("NEXUS_REPOSITORY_NAME"),
+                         os.getenv("NEXUS_USERNAME"), os.getenv("NEXUS_PASSWORD"))
+        print(f'{data["coordinate"]}@{data["version"]}: {result}')
+        return
     descriptor, payload = fetch(data)
     stage(data, descriptor, payload, options.repository)
     print(f'Approved {data["coordinate"]}@{data["version"]}; staged verified Maven artifacts')

@@ -1,10 +1,14 @@
+from email import policy
+from email.parser import BytesParser
 import importlib.util
 import io
 import json
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location("approve", Path(__file__).with_name("approve-mcfpp-library.py"))
@@ -71,6 +75,51 @@ class ApprovalTest(unittest.TestCase):
             self.assertIn("<version>1.0.0</version>", (version.parent/"maven-metadata.xml").read_text())
             with self.assertRaisesRegex(ValueError, "immutable artifact differs"):
                 review.stage(*fixture(extra="datapack/a/data/ns/function/different.mcfunction"), root)
+
+    def test_publish_verified_assets_and_retry_without_replacing_files(self):
+        remote = {}
+        uploads = []
+        connection = Mock()
+        def request(method, path, body=None, headers=None):
+            if method == "GET":
+                self.assertTrue(path.startswith("/repository/releases/fixture/example/1.0.0/"))
+                filename = path.rsplit("/", 1)[1]
+                status, content = (200, remote[filename]) if filename in remote else (404, b"")
+            else:
+                self.assertEqual((method, path), ("POST", "/service/rest/v1/components?repository=releases"))
+                message = BytesParser(policy=policy.default).parsebytes(
+                    f"Content-Type: {headers['Content-Type']}\r\n\r\n".encode() + body)
+                fields, files = {}, {}
+                for part in message.iter_parts():
+                    name = part.get_param("name", header="content-disposition")
+                    if part.get_filename():
+                        files[part.get_filename()] = part.get_payload(decode=True)
+                    else:
+                        fields[name] = part.get_payload(decode=True).decode()
+                uploads.append((fields, files))
+                remote.update(files)
+                status, content = 204, b""
+            connection.getresponse.return_value = SimpleNamespace(status=status, read=io.BytesIO(content).read)
+        connection.request.side_effect = request
+        data, descriptor, payload = fixture()
+        with tempfile.TemporaryDirectory() as work, patch.object(review, "HTTPSConnection", return_value=connection):
+            root = Path(work)
+            review.stage(data, descriptor, payload, root)
+            args = data, root, "https://example.invalid/repository/releases/", "releases", "fixture", "fixture"
+            self.assertEqual(review.publish(*args), "published and verified in Nexus")
+            self.assertEqual(remote, {data["descriptor"]: descriptor, data["payload"]: payload,
+                                      "example-1.0.0.pom": review.pom_bytes(data)})
+            self.assertEqual(uploads[0][0]["maven2.asset2.classifier"], "mcfpp")
+            self.assertEqual(uploads[0][0]["maven2.asset1.extension"], "mcfpkg")
+            self.assertEqual(review.publish(*args), "already present with identical bytes")
+            self.assertEqual(len(uploads), 1)
+            del remote["example-1.0.0.pom"]
+            self.assertEqual(review.publish(*args), "published and verified in Nexus")
+            self.assertEqual(list(uploads[1][1]), ["example-1.0.0.pom"])
+            remote[data["descriptor"]] = b"different"
+            with self.assertRaisesRegex(ValueError, "Existing immutable Nexus artifact differs"):
+                review.publish(*args)
+            self.assertEqual(len(uploads), 2)
 
 if __name__ == "__main__":
     unittest.main()
