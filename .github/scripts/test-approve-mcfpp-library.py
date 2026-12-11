@@ -41,6 +41,21 @@ def fixture(internal_coordinate="fixture:example", extra=None):
     data["descriptor_sha256"] = review.digest(descriptor)
     return data, descriptor, payload
 
+def mni_fixture(jar_entry="example/Provider.class"):
+    data, descriptor, payload = fixture()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        jar.writestr(jar_entry, b"class fixture")
+    mni = buffer.getvalue()
+    data.update(protocol="mcfpp-library/v2", mni="example-1.0.0-mni.jar", mni_sha256=review.digest(mni))
+    model = json.loads(descriptor)
+    model["artifacts"][0]["requires"] = [{"type": "jvm.plugin", "classifier": "mni"}]
+    model["artifacts"].append(dict(type="jvm.plugin", classifier="mni", extension="jar", executable=True,
+                                   size=len(mni), sha256=data["mni_sha256"]))
+    descriptor = json.dumps(model).encode()
+    data["descriptor_sha256"] = review.digest(descriptor)
+    return data, descriptor, payload, mni
+
 class ApprovalTest(unittest.TestCase):
     def test_admin_event_and_form(self):
         data, _, _ = fixture()
@@ -76,6 +91,21 @@ class ApprovalTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "immutable artifact differs"):
                 review.stage(*fixture(extra="datapack/a/data/ns/function/different.mcfunction"), root)
 
+    def test_mni_submission_freezes_only_the_hashed_provider(self):
+        data, descriptor, payload, mni = mni_fixture()
+        event = dict(action="labeled", label={"name":"approved-library"},
+                     issue=dict(title="[MCFPP library] fixture:example@1.0.0", state="open",
+                                body="### Submission\n\n" + json.dumps(data)))
+        self.assertEqual(review.submission(event, True), data)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            review.stage(data, descriptor, payload, root, mni)
+            self.assertEqual((root / "fixture/example/1.0.0" / data["mni"]).read_bytes(), mni)
+        with self.assertRaisesRegex(ValueError, "MNI asset digest"):
+            review.verify(data, descriptor, payload, mni + b"x")
+        with self.assertRaisesRegex(ValueError, "compiler API classes"):
+            review.verify(*mni_fixture("META-INF/versions/25/top/mcfpp/Api.class"))
+
     def test_publish_verified_assets_and_retry_without_replacing_files(self):
         remote = {}
         uploads = []
@@ -101,16 +131,17 @@ class ApprovalTest(unittest.TestCase):
                 status, content = 204, b""
             connection.getresponse.return_value = SimpleNamespace(status=status, read=io.BytesIO(content).read)
         connection.request.side_effect = request
-        data, descriptor, payload = fixture()
+        data, descriptor, payload, mni = mni_fixture()
         with tempfile.TemporaryDirectory() as work, patch.object(review, "HTTPSConnection", return_value=connection):
             root = Path(work)
-            review.stage(data, descriptor, payload, root)
+            review.stage(data, descriptor, payload, root, mni)
             args = data, root, "https://example.invalid/repository/releases/", "releases", "fixture", "fixture"
             self.assertEqual(review.publish(*args), "published and verified in Nexus")
-            self.assertEqual(remote, {data["descriptor"]: descriptor, data["payload"]: payload,
+            self.assertEqual(remote, {data["descriptor"]: descriptor, data["payload"]: payload, data["mni"]: mni,
                                       "example-1.0.0.pom": review.pom_bytes(data)})
             self.assertEqual(uploads[0][0]["maven2.asset2.classifier"], "mcfpp")
             self.assertEqual(uploads[0][0]["maven2.asset1.extension"], "mcfpkg")
+            self.assertEqual(uploads[0][0]["maven2.asset4.classifier"], "mni")
             self.assertEqual(review.publish(*args), "already present with identical bytes")
             self.assertEqual(len(uploads), 1)
             del remote["example-1.0.0.pom"]

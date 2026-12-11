@@ -1,5 +1,5 @@
 name: 提交 MCFPP 库
-description: 提交已构建的非可执行 MCFPP 库，由维护者审核
+description: 提交已构建的 MCFPP 库，由维护者审核。支持附带 MNI JAR。
 title: "[MCFPP library] "
 body:
   - type: textarea
